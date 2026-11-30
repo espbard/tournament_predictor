@@ -561,6 +561,33 @@ export async function recalculateLiveTournament(tournamentId: string): Promise<S
 }
 
 /**
+ * Rebuild every score on a tournament and tell anyone watching.
+ *
+ * The shared tail of every admin action that changes what a prediction is worth —
+ * selecting matches, setting a multiplier, correcting a goal count. Stored points were
+ * computed under the old rules, so leaving them until the next sync would show a wrong
+ * leaderboard to whoever has the competition open.
+ */
+export async function rebuildLiveTournamentAndNotify(tournamentId: string) {
+  const recalculated = await recalculateLiveTournament(tournamentId);
+
+  const competitions = await db
+    .select({ id: liveCompetitions.id })
+    .from(liveCompetitions)
+    .where(eq(liveCompetitions.liveTournamentId, tournamentId));
+  if (competitions.length > 0) {
+    const ids = competitions.map(c => c.id);
+    notifyLiveCompetitions(ids, 'fixtures-updated');
+    notifyLiveCompetitions(ids, 'leaderboard-updated');
+    // A full rebuild re-ranks the top scorers as well, and a shortlist edit is one of the
+    // things that gets us here — so the ranking on an open page is behind until it is told.
+    notifyLiveCompetitions(ids, 'scorers-updated');
+  }
+
+  return recalculated;
+}
+
+/**
  * Score anything that finished but never got scored.
  *
  * The normal path is the `finished` transition the sync reports, which fires exactly

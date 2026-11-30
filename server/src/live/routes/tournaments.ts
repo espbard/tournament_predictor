@@ -40,6 +40,7 @@ import { scoreAllLiveBonusQuestions, scoreLiveBonusQuestion } from '../bonusScor
 import { redactLiveBonusQuestions } from '../bonusVisibility';
 import {
   applyScorerRefresh,
+  rebuildLiveTournamentAndNotify,
   recalculateLiveTournament,
   recomputeLiveMemberTotals,
   scoreLiveScorerPredictions,
@@ -47,8 +48,8 @@ import {
 import { diagnoseTournamentFixtures } from '../diagnostics';
 import { loadSelectionIndex } from '../selections';
 import { refreshLivePlayerGoals, searchLivePlayers } from '../scorers';
-import { syncLiveWindow, syncTournamentStructure } from '../sync';
-import { getLiveSyncStatus, writeSyncOverride } from '../scheduler';
+import { syncTournamentStructure } from '../sync';
+import { getLiveSyncStatus, runLiveSync, writeSyncOverride } from '../scheduler';
 
 // ── Live tournament API ───────────────────────────────────────────────────────
 //
@@ -62,33 +63,6 @@ export const liveTournamentsRouter = Router();
 function fail(res: Parameters<typeof requireAuth>[1], err: unknown) {
   console.error(err);
   return res.status(500).json({ error: 'Internal server error' });
-}
-
-/**
- * Rebuild every score on a tournament and tell anyone watching.
- *
- * The shared tail of every admin action that changes what a prediction is worth —
- * selecting matches, setting a multiplier, correcting a goal count. Stored points were
- * computed under the old rules, so leaving them until the next sync would show a wrong
- * leaderboard to whoever has the competition open.
- */
-async function rebuildAndNotify(tournamentId: string) {
-  const recalculated = await recalculateLiveTournament(tournamentId);
-
-  const competitions = await db
-    .select({ id: liveCompetitions.id })
-    .from(liveCompetitions)
-    .where(eq(liveCompetitions.liveTournamentId, tournamentId));
-  if (competitions.length > 0) {
-    const ids = competitions.map(c => c.id);
-    notifyLiveCompetitions(ids, 'fixtures-updated');
-    notifyLiveCompetitions(ids, 'leaderboard-updated');
-    // A full rebuild re-ranks the top scorers as well, and a shortlist edit is one of the
-    // things that gets us here — so the ranking on an open page is behind until it is told.
-    notifyLiveCompetitions(ids, 'scorers-updated');
-  }
-
-  return recalculated;
 }
 
 // ── Background sync ───────────────────────────────────────────────────────────
@@ -424,9 +398,9 @@ liveTournamentsRouter.post('/tournaments/:id/sync', requireAdmin, async (req, re
       .where(eq(liveTournaments.id, req.params.id));
     if (!tournament) return res.status(404).json({ error: 'Not found' });
 
-    const result = parsed.data.full
-      ? await syncTournamentStructure(tournament.id)
-      : await syncLiveWindow(tournament.id);
+    // Through the same runner as the scheduler, so a sync pressed by hand also scores
+    // what it finds finished and settles a round it finds over.
+    const { result } = await runLiveSync(tournament.id, parsed.data.full ? 'structure' : 'window');
     return res.json(result);
   } catch (err) {
     // A provider failure is the expected error here and is worth reporting verbatim, so
@@ -692,7 +666,7 @@ liveTournamentsRouter.put('/tournaments/:id/selected-matches', requireAdmin, asy
 
     // Both the fixture list and the leaderboard can have changed under anyone with the
     // competition open.
-    const recalculated = await rebuildAndNotify(tournament.id);
+    const recalculated = await rebuildLiveTournamentAndNotify(tournament.id);
 
     return res.json({
       selection,
@@ -753,7 +727,7 @@ liveTournamentsRouter.patch(
         .where(eq(liveFixtures.id, fixture.id))
         .returning({ id: liveFixtures.id, multiplier: liveFixtures.multiplier });
 
-      const recalculated = await rebuildAndNotify(req.params.id);
+      const recalculated = await rebuildLiveTournamentAndNotify(req.params.id);
 
       return res.json({ fixture: row, scoredPredictions: recalculated.scoredPredictions });
     } catch (err) {
@@ -920,7 +894,7 @@ liveTournamentsRouter.patch(
         parsed.data.goals !== undefined ||
         parsed.data.assists !== undefined ||
         parsed.data.isSelected !== undefined;
-      if (rescore) await rebuildAndNotify(req.params.id);
+      if (rescore) await rebuildLiveTournamentAndNotify(req.params.id);
 
       return res.json(row);
     } catch (err) {
@@ -986,7 +960,7 @@ liveTournamentsRouter.delete(
 
       // A saved ranking keeps the deleted id and simply scores nothing for it — see
       // calculateScorerPoints — so the rest of somebody's ranking survives this.
-      await rebuildAndNotify(req.params.id);
+      await rebuildLiveTournamentAndNotify(req.params.id);
       return res.json({ ok: true });
     } catch (err) {
       return fail(res, err);
