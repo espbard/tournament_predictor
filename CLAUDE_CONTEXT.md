@@ -121,6 +121,7 @@ anything under a `live` prefix. A summary is in the "Live tournaments" section b
 │       │   ├── routes/             # tournaments.ts, competitions.ts
 │       │   ├── sync.ts             # structure + live-window sync, provider-id upserts
 │       │   ├── scheduler.ts        # advisory-locked tick, hot/warm/cold request budgeting
+│       │   ├── roundCompletion.ts  # detects a gameweek's last selected fixture ending
 │       │   ├── scoring.ts          # pure calculateLivePoints — three stacking tiers
 │       │   ├── tableScoring.ts      # league table prediction: exact positions + bands
 │       │   ├── scoringTrigger.ts   # scoreFixtures, recalculate*, denormalised totals
@@ -591,6 +592,13 @@ work. Three things make that true rather than merely intended:
   the provider for the scorer feed exactly then, and `applyScorerRefresh()` re-scores the ranking
   and pushes `scorers-updated`. The structure sync's own refresh stays as the backstop. See
   §17 of the plan.
+- **A round ending forces a full sync and a full rebuild.** `runLiveSync()` (scheduler and the
+  admin "Sync" button alike) compares which gameweeks had a selected fixture `in_play`/`paused`
+  before and after each sync; one that had and now has none gets `syncTournamentStructure` plus
+  `rebuildLiveTournamentAndNotify()`. See `roundCompletion.ts`.
+- **A stale fixture cannot freeze the temperature.** The "next kickoff" ignores unfinished
+  fixtures that kicked off more than 3 h ago (`staleKickoffCutoff()`). A postponed match keeping
+  its old date used to classify the tournament cold for good, which stopped live polling.
 
 `GET /api/live/sync/status` reports whether the sync is running, when it last woke up and when
 each tournament is next polled; `PATCH /api/live/sync/settings` is the toggle. Both admin-only,

@@ -1,8 +1,13 @@
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { and, eq, gte, ne, sql } from 'drizzle-orm';
 import { db } from '../db/client';
 import { appConfig } from '../db/schema';
 import { liveFixtures, liveTournaments } from '../db/liveSchema';
-import { applyScorerRefresh, applySyncResult } from './scoringTrigger';
+import { completedRoundKeys, loadUnderwayRoundKeys } from './roundCompletion';
+import {
+  applyScorerRefresh,
+  applySyncResult,
+  rebuildLiveTournamentAndNotify,
+} from './scoringTrigger';
 import { syncLiveScorers, syncLiveWindow, syncTournamentStructure, type SyncResult } from './sync';
 
 // ── Sync scheduler ────────────────────────────────────────────────────────────
@@ -35,6 +40,9 @@ const HOUR = 60 * MINUTE;
 const HOT_INTERVAL = MINUTE;
 const WARM_INTERVAL = 15 * MINUTE;
 const COLD_INTERVAL = 6 * HOUR;
+
+/** A kickoff this recent is assumed to be a match still being played. */
+const HOT_AFTER_KICKOFF = 3 * HOUR;
 
 /**
  * How stale a structure sync may get before one is planned whatever the temperature.
@@ -146,7 +154,10 @@ export interface SchedulableTournament {
   id: string;
   lastStructureSyncAt: Date | null;
   lastFixtureSyncAt: Date | null;
-  /** Earliest kickoff among fixtures that have not finished. Null when none are known. */
+  /**
+   * Earliest kickoff among fixtures that have not finished, ignoring any older than
+   * `staleKickoffCutoff()`. Null when none are known.
+   */
   nextKickoffAt: Date | null;
   /** True when any fixture is currently in_play or paused. */
   hasLiveFixture: boolean;
@@ -165,10 +176,27 @@ export function classifyTournament(t: SchedulableTournament, now: Date = new Dat
 
   if (t.nextKickoffAt) {
     const delta = t.nextKickoffAt.getTime() - now.getTime();
-    if (delta <= 15 * MINUTE && delta >= -3 * HOUR) return 'hot';
+    if (delta <= 15 * MINUTE && delta >= -HOT_AFTER_KICKOFF) return 'hot';
     if (delta > 0 && delta <= 24 * HOUR) return 'warm';
   }
   return 'cold';
+}
+
+/**
+ * Kickoffs before this are left out when looking for a tournament's next kickoff.
+ *
+ * A fixture that never reached `finished` — postponed or suspended with its original date
+ * kept, or one the provider never moved off `scheduled` — would otherwise be the "next
+ * kickoff" for ever. Once it is more than `HOT_AFTER_KICKOFF` old it classifies the whole
+ * tournament as cold, and a cold tournament gets no live polling at all: every real match
+ * after it goes unseen until the six-hourly structure sync. Ignoring it lets the fixtures
+ * that are actually coming up decide the temperature.
+ *
+ * The cutoff equals the hot window's trailing edge, so a match that kicked off recently
+ * still counts and keeps the tournament hot while it is probably being played.
+ */
+export function staleKickoffCutoff(now: Date = new Date()): Date {
+  return new Date(now.getTime() - HOT_AFTER_KICKOFF);
 }
 
 /** How often the window sync runs at each temperature. Cold does not window-sync at all. */
@@ -337,6 +365,7 @@ async function loadSchedulableTournaments(includePaused = false): Promise<Schedu
     );
   if (rows.length === 0) return [];
 
+  const kickoffCutoff = staleKickoffCutoff();
   const out: SchedulableRow[] = [];
   for (const row of rows) {
     const [next] = await db
@@ -347,7 +376,7 @@ async function loadSchedulableTournaments(includePaused = false): Promise<Schedu
           eq(liveFixtures.liveTournamentId, row.id),
           ne(liveFixtures.status, 'finished'),
           ne(liveFixtures.status, 'cancelled'),
-          sql`${liveFixtures.kickoffAt} IS NOT NULL`,
+          gte(liveFixtures.kickoffAt, kickoffCutoff),
         ),
       )
       .orderBy(liveFixtures.kickoffAt)
@@ -485,6 +514,153 @@ function tickBudget(): number {
   return Number(process.env.LIVE_SYNC_TICK_BUDGET) || DEFAULT_TICK_BUDGET;
 }
 
+// ── One sync, start to finish ────────────────────────────────────────────────
+
+export interface LiveSyncRun {
+  result: SyncResult;
+  /** Gameweek keys whose selected fixtures stopped being under way during this sync. */
+  completedRounds: string[];
+}
+
+/**
+ * Sync one tournament and act on what changed: score, notify, refresh goal counts, and —
+ * when a round's last selected fixture stops being played — force a full sync and a full
+ * rebuild of the tournament's scores.
+ *
+ * Shared by the tick and the admin's "Sync" button, so a sync pressed by hand awards
+ * points exactly like one the scheduler ran rather than leaving them for a Recalculate.
+ *
+ * Throws what the sync threw, but only after the round check: a structure sync can write
+ * the fixtures and then fail on the standings, and a round that ended in those fixtures
+ * must still be settled — the transition shows up in exactly one sync and never again.
+ */
+export async function runLiveSync(
+  tournamentId: string,
+  kind: PlannedSync['kind'],
+  temperature: SyncTemperature | 'manual' = 'manual',
+): Promise<LiveSyncRun> {
+  const underwayBefore = await loadUnderwayRoundKeys(tournamentId);
+
+  let result: SyncResult | null = null;
+  let syncError: unknown = null;
+  try {
+    result = await syncJob(tournamentId, kind, temperature);
+  } catch (err) {
+    syncError = err;
+  }
+
+  const completedRounds = completedRoundKeys(
+    underwayBefore,
+    await loadUnderwayRoundKeys(tournamentId),
+  );
+  if (completedRounds.length > 0) {
+    await settleCompletedRounds(tournamentId, completedRounds);
+  }
+
+  if (syncError !== null) throw syncError;
+  return { result: result!, completedRounds };
+}
+
+/** The sync itself plus the incremental scoring that follows every one. */
+async function syncJob(
+  tournamentId: string,
+  kind: PlannedSync['kind'],
+  temperature: SyncTemperature | 'manual',
+): Promise<SyncResult> {
+  const result =
+    kind === 'structure'
+      ? await syncTournamentStructure(tournamentId)
+      : await syncLiveWindow(tournamentId);
+
+  if (result.seasonUnavailable) {
+    console.log(`[live-sync] ${tournamentId} (${temperature}): season not published yet`);
+  } else {
+    console.log(
+      `[live-sync] ${tournamentId} (${temperature}/${kind}): ` +
+        `${result.fixtures} fixtures, ${result.teams} teams, ${result.standings} standings` +
+        (result.newlyFinishedFixtureIds.length
+          ? `, ${result.newlyFinishedFixtureIds.length} newly finished`
+          : ''),
+    );
+  }
+
+  if (await advanceTournamentStatus(tournamentId)) {
+    console.log(`[live-sync] ${tournamentId}: first match under way, now active`);
+  }
+
+  // Score whatever just finished and push SSE to anyone watching. Kept out of the sync
+  // itself so syncing stays a pure data concern.
+  const scored = await applySyncResult({
+    liveTournamentId: tournamentId,
+    newlyFinishedFixtureIds: result.newlyFinishedFixtureIds,
+    changedFixtureIds: result.changedFixtureIds,
+  });
+  if (scored.scoredPredictions > 0) {
+    console.log(
+      `[live-sync] ${tournamentId}: scored ${scored.scoredPredictions} prediction(s) ` +
+        `across ${scored.affectedCompetitionIds.length} competition(s)`,
+    );
+  }
+
+  // A fixture just reached full time, so somebody's tally may have moved.
+  //
+  // One request, deliberately outside the tick budget — planTick() would have to predict
+  // a full-time whistle before the sync that discovers it. The worst case is one extra
+  // request per planned job, i.e. every tournament in a tick finishing a fixture in the
+  // same 30 seconds; uncapped on purpose, because a cap would defer those goals to the
+  // six-hourly structure sync, and the transition that would have asked for them fires
+  // exactly once. The overspend degrades into a 429 that syncLiveScorers swallows, which
+  // the next whistle or that backstop then corrects.
+  const scorersMoved = shouldRefreshScorers(kind, result)
+    ? await syncLiveScorers(tournamentId)
+    : result.scorersSynced;
+
+  if (scorersMoved > 0) {
+    // Re-score and push. Before the tournament is completed this awards nothing — it
+    // moves the ranking users are watching, which is its own SSE event.
+    await applyScorerRefresh(tournamentId);
+    console.log(`[live-sync] ${tournamentId}: ${scorersMoved} player tally(s) updated`);
+  }
+
+  return result;
+}
+
+/**
+ * A round's selected fixtures are all over: fetch everything fresh and rebuild every score.
+ *
+ * The full sync is outside the tick budget (about four requests), which is affordable
+ * because it fires once per round, not once per tick. Its own failure does not stop the
+ * rebuild — the fixtures that ended the round are already stored, and the rebuild is what
+ * awards their points.
+ */
+async function settleCompletedRounds(tournamentId: string, rounds: string[]): Promise<void> {
+  console.log(
+    `[live-sync] ${tournamentId}: round(s) ${rounds.join(', ')} no longer under way — ` +
+      'forcing a full sync and a score rebuild',
+  );
+
+  try {
+    await syncTournamentStructure(tournamentId);
+  } catch (err) {
+    console.warn(
+      `[live-sync] ${tournamentId}: forced full sync failed, rebuilding scores anyway:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  try {
+    const rebuilt = await rebuildLiveTournamentAndNotify(tournamentId);
+    console.log(
+      `[live-sync] ${tournamentId}: rebuilt ${rebuilt.scoredPredictions} score(s) after round end`,
+    );
+  } catch (err) {
+    console.warn(
+      `[live-sync] ${tournamentId}: score rebuild after round end failed:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
 /**
  * Run one scheduling pass.
  *
@@ -516,62 +692,7 @@ export async function tick(): Promise<PlannedSync[]> {
 
       for (const job of planned) {
         try {
-          const result =
-            job.kind === 'structure'
-              ? await syncTournamentStructure(job.tournamentId)
-              : await syncLiveWindow(job.tournamentId);
-
-          if (result.seasonUnavailable) {
-            console.log(
-              `[live-sync] ${job.tournamentId} (${job.temperature}): season not published yet`,
-            );
-          } else {
-            console.log(
-              `[live-sync] ${job.tournamentId} (${job.temperature}/${job.kind}): ` +
-                `${result.fixtures} fixtures, ${result.teams} teams, ${result.standings} standings` +
-                (result.newlyFinishedFixtureIds.length
-                  ? `, ${result.newlyFinishedFixtureIds.length} newly finished`
-                  : ''),
-            );
-          }
-
-          if (await advanceTournamentStatus(job.tournamentId)) {
-            console.log(`[live-sync] ${job.tournamentId}: first match under way, now active`);
-          }
-
-          // Score whatever just finished and push SSE to anyone watching. Kept out of
-          // the sync itself so syncing stays a pure data concern.
-          const scored = await applySyncResult({
-            liveTournamentId: job.tournamentId,
-            newlyFinishedFixtureIds: result.newlyFinishedFixtureIds,
-            changedFixtureIds: result.changedFixtureIds,
-          });
-          if (scored.scoredPredictions > 0) {
-            console.log(
-              `[live-sync] ${job.tournamentId}: scored ${scored.scoredPredictions} prediction(s) ` +
-                `across ${scored.affectedCompetitionIds.length} competition(s)`,
-            );
-          }
-
-          // A fixture just reached full time, so somebody's tally may have moved.
-          //
-          // One request, deliberately outside the tick budget — planTick() would have to
-          // predict a full-time whistle before the sync that discovers it. The worst case
-          // is one extra request per planned job, i.e. every tournament in a tick finishing
-          // a fixture in the same 30 seconds; uncapped on purpose, because a cap would defer
-          // those goals to the six-hourly structure sync, and the transition that would have
-          // asked for them fires exactly once. The overspend degrades into a 429 that
-          // syncLiveScorers swallows, which the next whistle or that backstop then corrects.
-          const scorersMoved = shouldRefreshScorers(job.kind, result)
-            ? await syncLiveScorers(job.tournamentId)
-            : result.scorersSynced;
-
-          if (scorersMoved > 0) {
-            // Re-score and push. Before the tournament is completed this awards nothing —
-            // it moves the ranking users are watching, which is its own SSE event.
-            await applyScorerRefresh(job.tournamentId);
-            console.log(`[live-sync] ${job.tournamentId}: ${scorersMoved} player tally(s) updated`);
-          }
+          await runLiveSync(job.tournamentId, job.kind, job.temperature);
         } catch (err) {
           // One tournament failing must not stop the others. The message is already
           // recorded on live_tournaments.last_sync_error by the sync itself.
