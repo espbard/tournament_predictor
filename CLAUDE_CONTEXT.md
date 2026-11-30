@@ -122,12 +122,11 @@ anything under a `live` prefix. A summary is in the "Live tournaments" section b
 │       │   ├── sync.ts             # structure + live-window sync, provider-id upserts
 │       │   ├── scheduler.ts        # advisory-locked tick, hot/warm/cold request budgeting
 │       │   ├── roundCompletion.ts  # detects a gameweek's last selected fixture ending
-│       │   ├── scoring.ts          # pure calculateLivePoints — three stacking tiers
 │       │   ├── tableScoring.ts      # league table prediction: exact positions + bands
 │       │   ├── scoringTrigger.ts   # scoreFixtures, recalculate*, denormalised totals
 │       │   ├── liveEvents.ts       # SSE registry, fixtures-updated / leaderboard-updated
 │       │   ├── crests.ts           # mirrors team crests into R2
-│       │   ├── sync.test.ts, scheduler.test.ts, scoring.test.ts,
+│       │   ├── sync.test.ts, scheduler.test.ts, scoring.test.ts (covers shared/src/live/scoring.ts),
 │       │   │                       # tableScoring.test.ts, crests.test.ts
 │       ├── middleware/auth.ts      # Lucia v3 — requireAuth / requireAdmin
 │       ├── routes/                 # auth, tournaments (1812), competitions (5448), upload,
@@ -213,7 +212,8 @@ re-export it. They are merged in `db/client.ts` and listed as an array in `drizz
 Shared code in `shared/src/live/`: `types.ts`, `formats.ts` (stage definitions per competition
 format + `resolveStageKey` / `isStageAtOrAfter` / `predictableStages`), `presets.ts` (the
 ready-made connections dropdown), `lock.ts` (the kickoff − 60 min rule, used by both client and
-server), `selection.ts` (which matches of a gameweek count), `schemas.ts` (Zod).
+server), `selection.ts` (which matches of a gameweek count), `scoring.ts` (per-fixture points,
+used by server scoring and the match card's in-play projection), `schemas.ts` (Zod).
 
 `server/src/live/providers/` — the football-data.org v4 adapter behind a provider-neutral
 interface, so nothing above it knows which API supplies the data. `getProvider(id)` is the only
@@ -258,6 +258,16 @@ indistinguishable from the outside.
   that *has* teams but no fixtures proves `/matches` answered 200 with an empty list. The
   adapter retries such a response once without the `season=` filter, keeping the matches whose
   own `season.startDate` falls in the season asked for.
+
+- **Knockout rounds** (UCL 2026/27): each leg of a knockout stage is its own round, declared up
+  front by `roundCalendar` on the preset so it shows before the draw; an admin refreshes a
+  round's matches from the provider and then selects them as usual. Stages listed in
+  `live_tournaments.test_only_stage_keys` (null = the preset's default, all knockout stages) are
+  visible to test accounts and admins only. See [`docs/LIVE_TOURNAMENTS_PLAN.md`](docs/LIVE_TOURNAMENTS_PLAN.md) §39.
+- **Team through** (second legs of two-legged knockout ties): +1 for the right team going
+  through — on the predicted aggregate, or the member's pick when that is level. Extra time and
+  penalties decide only who went through, never the tiers. See §40 of the plan and
+  `shared/src/live/ties.ts`.
 
 - **Bonus rounds** are extra rounds of match predictions inside a live competition, with
   matches an admin enters by hand (two teams from `live_bonus_teams`, kickoff, later the
@@ -395,6 +405,8 @@ GET    /api/live/tournaments/:id/fixtures         — ?stageKey&matchday&from&to
 GET    /api/live/tournaments/:id/standings        — ?stageKey
 GET    /api/live/tournaments/:id/selected-matches — every gameweek + how many matches count
 PUT    /api/live/tournaments/:id/selected-matches — admin; {stageKey, matchday, fixtureIds}
+POST   /api/live/tournaments/:id/rounds/refresh   — admin; {stageKey, matchday} — fetch one calendar round (knockout leg) from the fixture provider
+PATCH  /api/live/tournaments/:id/fixtures/:fixtureId/advancing-team — admin; {teamId|null} — who went through on a second leg, when the provider cannot say
 GET    /api/live/tournaments/:id/bonus-questions  — answers redacted until finalized (admins/test accounts excepted)
 POST   /api/live/tournaments/:id/bonus-questions  — admin
 PATCH  /api/live/tournaments/:id/bonus-questions/:questionId  — admin; sets the correct answer / finalized
@@ -483,7 +495,7 @@ by SQL migration plus a startup fixup in `index.ts`.
 
 ### Live tournaments
 
-`server/src/live/scoring.ts` (pure) and `scoringTrigger.ts` (persistence). Three **stacking**
+`shared/src/live/scoring.ts` (pure, shared with the client's in-play projection) and `server/src/live/scoringTrigger.ts` (persistence). Three **stacking**
 tiers per fixture, scored on the **end-of-normal-time** score (90 minutes plus stoppage time —
 extra time and penalties never score, in any stage, though they are stored and displayed):
 
@@ -496,6 +508,11 @@ extra time and penalties never score, in any stage, though they are stored and d
 
 Nested, so they add: actual 2–1 → predicted 2–1 scores 4, predicted 3–2 scores 2, predicted 3–1
 scores 1, predicted 1–1 scores 0.
+
+**Team through** — the second leg of a two-legged knockout tie adds `advancing_team` (+1) for the
+right team going through: the team ahead on the first leg plus the predicted score, or the
+member's pick when that is level. Extra time and penalties decide only who actually went
+through. The fixture multiplier applies to it too. See `shared/src/live/ties.ts` and §40 of the plan.
 
 **League table prediction** (`server/src/live/tableScoring.ts`) — a fourth source, scored once
 per season. Users order every team in the table stage; each team in exactly the right final

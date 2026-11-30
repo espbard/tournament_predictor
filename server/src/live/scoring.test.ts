@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_LIVE_SCORING_CONFIG, type LiveScoringConfig } from '@tournament-predictor/shared';
-import { calculateLivePoints, isFixtureScorable } from './scoring';
+import {
+  calculateLivePoints,
+  DEFAULT_LIVE_SCORING_CONFIG,
+  isFixtureScorable,
+  scoreLivePrediction,
+  type LiveScoringConfig,
+} from '@tournament-predictor/shared';
 
 const CONFIG = DEFAULT_LIVE_SCORING_CONFIG;
 
@@ -37,6 +42,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 2,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -47,6 +53,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 0,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -57,6 +64,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 0,
       exactScorePoints: 0,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -71,6 +79,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 0,
       correctGoalDifferencePoints: 0,
       exactScorePoints: 0,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -137,6 +146,7 @@ describe('calculateLivePoints — fixture multipliers', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 2,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 8,
     });
   });
@@ -226,5 +236,50 @@ describe('isFixtureScorable', () => {
 
   it('rejects a finished fixture with no normal-time score', () => {
     expect(isFixtureScorable(finished(null, null))).toBe(false);
+  });
+});
+
+describe('scoreLivePrediction — a running score', () => {
+  // The match card's projection for a match still in play: the same tiers, against the
+  // score as it stands, with no finished-match gate.
+  it('scores the tiers against any score, finished or not', () => {
+    expect(scoreLivePrediction({ homeScore: 2, awayScore: 1 }, { home: 2, away: 1 }, CONFIG)).toEqual({
+      points: 4,
+      correctOutcomePoints: 1,
+      correctGoalDifferencePoints: 1,
+      exactScorePoints: 2,
+      advancingTeamPoints: 0,
+      multiplierBonusPoints: 0,
+    });
+    expect(scoreLivePrediction({ homeScore: 3, awayScore: 0 }, { home: 1, away: 0 }, CONFIG).points).toBe(1);
+    expect(scoreLivePrediction({ homeScore: 0, awayScore: 2 }, { home: 1, away: 0 }, CONFIG).points).toBe(0);
+  });
+
+  it('applies the multiplier as a separate bonus', () => {
+    const result = scoreLivePrediction({ homeScore: 2, awayScore: 1 }, { home: 2, away: 1 }, CONFIG, 3);
+    expect(result.points).toBe(12);
+    expect(result.multiplierBonusPoints).toBe(8);
+  });
+
+  it('pays the team-through point when the projected and predicted advancer match', () => {
+    const config = { ...CONFIG, advancing_team: 1 };
+    const advance = { predictedTeamId: 'a', actualTeamId: 'a' };
+    const result = scoreLivePrediction({ homeScore: 2, awayScore: 0 }, { home: 1, away: 0 }, config, 1, advance);
+    expect(result.advancingTeamPoints).toBe(1);
+    expect(result.points).toBe(2);
+    expect(
+      scoreLivePrediction({ homeScore: 2, awayScore: 0 }, { home: 1, away: 0 }, config, 1, {
+        predictedTeamId: 'a',
+        actualTeamId: null,
+      }).advancingTeamPoints,
+    ).toBe(0);
+  });
+
+  it('agrees with calculateLivePoints on a finished match', () => {
+    const fixture = { normalTimeHome: 1, normalTimeAway: 1, status: 'finished' as const, multiplier: 2 };
+    const prediction = { homeScore: 2, awayScore: 2 };
+    expect(scoreLivePrediction(prediction, { home: 1, away: 1 }, CONFIG, 2)).toEqual(
+      calculateLivePoints(prediction, fixture, CONFIG),
+    );
   });
 });
