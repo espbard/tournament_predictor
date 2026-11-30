@@ -7,3 +7,5 @@ export * from './bonus';
 export * from './schemas';
 export * from './bonusRounds';
 export * from './scoring';
+export * from './rounds';
+export * from './ties';

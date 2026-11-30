@@ -42,6 +42,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 2,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -52,6 +53,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 0,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -62,6 +64,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 0,
       exactScorePoints: 0,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -76,6 +79,7 @@ describe('calculateLivePoints', () => {
       correctOutcomePoints: 0,
       correctGoalDifferencePoints: 0,
       exactScorePoints: 0,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
   });
@@ -142,6 +146,7 @@ describe('calculateLivePoints — fixture multipliers', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 2,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 8,
     });
   });
@@ -243,6 +248,7 @@ describe('scoreLivePrediction — a running score', () => {
       correctOutcomePoints: 1,
       correctGoalDifferencePoints: 1,
       exactScorePoints: 2,
+      advancingTeamPoints: 0,
       multiplierBonusPoints: 0,
     });
     expect(scoreLivePrediction({ homeScore: 3, awayScore: 0 }, { home: 1, away: 0 }, CONFIG).points).toBe(1);
@@ -253,6 +259,20 @@ describe('scoreLivePrediction — a running score', () => {
     const result = scoreLivePrediction({ homeScore: 2, awayScore: 1 }, { home: 2, away: 1 }, CONFIG, 3);
     expect(result.points).toBe(12);
     expect(result.multiplierBonusPoints).toBe(8);
+  });
+
+  it('pays the team-through point when the projected and predicted advancer match', () => {
+    const config = { ...CONFIG, advancing_team: 1 };
+    const advance = { predictedTeamId: 'a', actualTeamId: 'a' };
+    const result = scoreLivePrediction({ homeScore: 2, awayScore: 0 }, { home: 1, away: 0 }, config, 1, advance);
+    expect(result.advancingTeamPoints).toBe(1);
+    expect(result.points).toBe(2);
+    expect(
+      scoreLivePrediction({ homeScore: 2, awayScore: 0 }, { home: 1, away: 0 }, config, 1, {
+        predictedTeamId: 'a',
+        actualTeamId: null,
+      }).advancingTeamPoints,
+    ).toBe(0);
   });
 
   it('agrees with calculateLivePoints on a finished match', () => {
