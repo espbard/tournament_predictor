@@ -218,7 +218,7 @@ Everything for the live tournament type lives under `server/src/live/` and `clie
 | `server/src/live/providers/` | football-data.org adapter behind a provider-neutral interface, plus the rate limiter |
 | `server/src/live/sync.ts` | Pulls teams, fixtures and standings; maps stages, groups two-legged ties |
 | `server/src/live/scheduler.ts` | Advisory-locked interval that decides what to poll and how often |
-| `server/src/live/scoring.ts` | Pure per-fixture points, on the 90-minute score only |
+| `shared/src/live/scoring.ts` | Pure per-fixture points, on the 90-minute score only. Shared so the match card can project points on a running score |
 | `server/src/live/scoringTrigger.ts` | Applies scoring, keeps denormalised member totals in step |
 | `server/src/live/crests.ts` | Mirrors team crests into R2 so they serve through `/api/images/*` |
 | `server/src/live/routes/` | `/api/live/*` — tournaments and prediction leagues |

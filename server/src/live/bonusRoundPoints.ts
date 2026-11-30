@@ -1,5 +1,10 @@
-import { bonusFixtureStatus, type LiveScoringConfig } from '@tournament-predictor/shared';
-import { calculateLivePoints, isFixtureScorable, type LiveScoreResult } from './scoring';
+import {
+  bonusFixtureStatus,
+  calculateLivePoints,
+  isFixtureScorable,
+  type LiveScoreResult,
+  type LiveScoringConfig,
+} from '@tournament-predictor/shared';
 
 // ── Bonus-round points (pure) ─────────────────────────────────────────────────
 //

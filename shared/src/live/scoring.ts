@@ -1,8 +1,4 @@
-import {
-  liveFixtureMultiplier,
-  type LiveFixtureStatus,
-  type LiveScoringConfig,
-} from '@tournament-predictor/shared';
+import { liveFixtureMultiplier, type LiveFixtureStatus, type LiveScoringConfig } from './types';
 
 // ── Live tournament scoring ───────────────────────────────────────────────────
 //
@@ -27,6 +23,10 @@ import {
 // Pure, no database access, mirroring the shape of calculateMatchPoints in
 // server/src/lib/scoring.ts but with no stage or progressing-team dimension: this
 // tournament type has no bracket and no group positions.
+//
+// Lives in the shared package so the server's scoring and the client's "if it ends like
+// this" projection on a running match apply one set of rules: scoreLivePrediction is the
+// tiers against any score, calculateLivePoints is that gated on a finished match.
 //
 // See docs/LIVE_TOURNAMENTS_PLAN.md §2 and §9.
 
@@ -96,9 +96,27 @@ export function calculateLivePoints(
   config: LiveScoringConfig,
 ): LiveScoreResult {
   if (!isFixtureScorable(fixture)) return { ...ZERO };
+  return scoreLivePrediction(
+    prediction,
+    { home: fixture.normalTimeHome!, away: fixture.normalTimeAway! },
+    config,
+    fixture.multiplier,
+  );
+}
 
-  const actualHome = fixture.normalTimeHome!;
-  const actualAway = fixture.normalTimeAway!;
+/**
+ * The tiers a prediction earns against a given score, with no check that the match is
+ * over. calculateLivePoints uses it on the final normal-time score; the match card uses it
+ * on the score of a match still in play, as a projection that is never stored.
+ */
+export function scoreLivePrediction(
+  prediction: LivePredictionInput,
+  actual: { home: number; away: number },
+  config: LiveScoringConfig,
+  fixtureMultiplier?: number | null,
+): LiveScoreResult {
+  const actualHome = actual.home;
+  const actualAway = actual.away;
 
   const correctOutcome =
     Math.sign(actualHome - actualAway) === Math.sign(prediction.homeScore - prediction.awayScore);
@@ -114,7 +132,7 @@ export function calculateLivePoints(
 
   // ...and the highlight is what the multiplier added to them. A x1 fixture adds nothing,
   // and a prediction that earned nothing is multiplied to nothing however big the number.
-  const multiplier = liveFixtureMultiplier(fixture.multiplier);
+  const multiplier = liveFixtureMultiplier(fixtureMultiplier);
   const multiplierBonusPoints = base * (multiplier - 1);
 
   return {

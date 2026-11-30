@@ -1046,7 +1046,7 @@ export function isFixtureLocked(
 
 ## 9. Scoring implementation
 
-**`server/src/live/scoring.ts`** — pure, no DB, mirroring the shape of `calculateMatchPoints`
+**`shared/src/live/scoring.ts`** (moved from `server/src/live/` so the match card's in-play projection uses the same rules) — pure, no DB, mirroring the shape of `calculateMatchPoints`
 (`server/src/lib/scoring.ts`) but with no stage or progressing-team dimension:
 
 ```ts
@@ -1683,7 +1683,7 @@ Two more stat cards, and the first about the members rather than what they predi
 | "Spot on" prints the denominator ("from **38** scored predictions") only when a single member wins | Tied members have made different numbers of predictions, so one number behind both names would belong to neither. Breaking the tie on that number instead would quietly make it a hit-rate card, which is not what was asked for |
 | Almost: two keys in that order — most goal differences first, fewest exact scorelines only as the separator — rather than the widest gap between them, which is what the manual type's "Close but no cigar" uses | It is the statistic that was asked for, and the one the sentence prints. The cost is that a prolific predictor who also hits a few scorelines outranks a quieter one who hits none; both numbers are in the sentence, so the card can be read either way |
 | Exact scorelines are counted **inside** the goal-difference total, not against it | That is how the tiers stack: an exact scoreline necessarily has the right margin too, and `calculateLivePoints` awards both. Subtracting them would make the headline number disagree with the leaderboard's goal-difference column |
-| The tally is built from the predicted and actual **scores**, not from the stored `correct_goal_difference_points` / `exact_score_points` columns | Those hold points, and a competition may configure a tier at zero. The cards would then silently become "got it right in a competition that pays for it". The two comparisons they make are the ones in `server/src/live/scoring.ts` |
+| The tally is built from the predicted and actual **scores**, not from the stored `correct_goal_difference_points` / `exact_score_points` columns | Those hold points, and a competition may configure a tier at zero. The cards would then silently become "got it right in a competition that pays for it". The two comparisons they make are the ones in `shared/src/live/scoring.ts` |
 | …but the rows they read are still selected by `points IS NOT NULL` | That is the leaderboard's and the progression chart's own test for "counts in the game", written by the scoring trigger: a fixture the admin left out of its gameweek is already excluded, and one that scored before being moved back to postponed still counts. Re-deriving that rule here is how the cards would eventually disagree with the leaderboard above them |
 | `UserStatSubject.type` gained no new value — both cards use the existing `'user'` | It already means "a photograph, cropped to fill", which is what a member is. `LiveUserStatCard` only had to learn that `'user'` takes the photograph branch, and to fall back to `UserAvatar` — the initial on `iconColor` — for a member with no picture |
 | Ties are shown rather than broken, and a member with nothing to their name is simply absent — no exact scoreline for "Spot on", no right margin for "Almost" | Both match the cards already in the deck: `countEnd` shows a tie, and a card that can name nobody returns null instead of printing a zero |

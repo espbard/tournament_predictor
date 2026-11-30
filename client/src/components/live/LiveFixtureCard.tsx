@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { liveFixtureMultiplier } from '@tournament-predictor/shared';
+import { useQuery } from '@tanstack/react-query';
+import {
+  liveFixtureMultiplier,
+  scoreLivePrediction,
+  withLiveScoringDefaults,
+} from '@tournament-predictor/shared';
 import { useT } from '@/lib/useT';
 import LiveCountdown from '@/components/live/LiveCountdown';
 import LiveMatchPredictions from '@/components/live/LiveMatchPredictions';
-import type { LiveFixtureView } from '@/lib/liveApi';
+import { liveApi, liveKeys, type LiveFixtureView } from '@/lib/liveApi';
 
 // ── One fixture ───────────────────────────────────────────────────────────────
 //
@@ -20,6 +25,10 @@ import type { LiveFixtureView } from '@/lib/liveApi';
 // A match an admin has given a multiplier is rendered gold — border, tint and a ×N badge —
 // and says so in a line at the foot of the card, because a match worth several times the
 // rest is worth noticing before the deadline rather than after it.
+//
+// While a match is in play, the prediction row is followed by what it would be worth if
+// the match ended on the score it has now. A projection only: it is computed here and
+// never stored, and the real points badge replaces it once the match has been scored.
 
 interface Props {
   fixture: LiveFixtureView;
@@ -196,6 +205,50 @@ export default function LiveFixtureCard({
   const actualAway = fixture.normalTimeAway ?? fixture.finalAway ?? 0;
 
   const kickoff = fixture.kickoffAt ? new Date(fixture.kickoffAt) : null;
+
+  // ── Points if it ended now ──
+  //
+  // Read off the normal-time score only, the one scoring uses: during extra time the
+  // running score includes goals that will never count. The competition's tier values
+  // come from the page's own competition query, already in the cache, so this costs no
+  // request of its own.
+  const canProject =
+    isLive &&
+    inPredictionGame &&
+    !hidePrediction &&
+    !!competitionId &&
+    !!fixture.prediction &&
+    fixture.prediction.points == null &&
+    fixture.normalTimeHome !== null &&
+    fixture.normalTimeAway !== null;
+  const { data: competition } = useQuery({
+    queryKey: liveKeys.competition(competitionId ?? ''),
+    queryFn: () => liveApi.competition(competitionId!),
+    enabled: canProject,
+  });
+  // The server's own tier maths (shared/src/live/scoring.ts), against the score as it stands.
+  const provisional =
+    canProject && competition
+      ? scoreLivePrediction(
+          fixture.prediction!,
+          { home: fixture.normalTimeHome!, away: fixture.normalTimeAway! },
+          withLiveScoringDefaults(competition.scoringConfig),
+          fixture.multiplier,
+        )
+      : null;
+  // Which tiers it would pay. A tier the competition pays nothing for earns zero, so it is
+  // not named.
+  const provisionalTiers: string[] = [];
+  if (provisional) {
+    if (provisional.correctOutcomePoints > 0) provisionalTiers.push(t('live.provisional.outcome'));
+    if (provisional.correctGoalDifferencePoints > 0) {
+      provisionalTiers.push(t('live.provisional.goalDifference'));
+    }
+    if (provisional.exactScorePoints > 0) provisionalTiers.push(t('live.provisional.exactScore'));
+    if (provisional.multiplierBonusPoints > 0) {
+      provisionalTiers.push(t('live.multiplier.badge', { multiplier }));
+    }
+  }
 
   return (
     <div
@@ -380,6 +433,20 @@ export default function LiveFixtureCard({
             )}
           </div>
         </div>
+      )}
+
+      {provisional && (
+        <p
+          aria-live="polite"
+          className={`mt-2 text-center text-xs ${
+            provisional.points > 0
+              ? 'font-medium text-green-700 dark:text-green-400'
+              : 'text-muted-foreground'
+          }`}
+        >
+          {t('live.provisional.label', { points: provisional.points })}
+          {provisionalTiers.length > 0 && ` (${provisionalTiers.join(', ')})`}
+        </p>
       )}
 
       {error && <p className="mt-1 text-center text-xs text-destructive">{error}</p>}

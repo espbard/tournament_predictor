@@ -1067,7 +1067,7 @@ export function inHaalandWeTrustCard(
  * those hold *points*, and a competition is free to configure a tier at zero — which
  * would turn "got the goal difference right" into "got the goal difference right in a
  * competition that pays for it". The comparisons below are the same ones
- * calculateLivePoints makes; see server/src/live/scoring.ts.
+ * calculateLivePoints makes; see shared/src/live/scoring.ts.
  */
 export interface LiveStatsScoredPrediction {
   userId: string;

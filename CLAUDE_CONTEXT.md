@@ -121,12 +121,11 @@ anything under a `live` prefix. A summary is in the "Live tournaments" section b
 │       │   ├── routes/             # tournaments.ts, competitions.ts
 │       │   ├── sync.ts             # structure + live-window sync, provider-id upserts
 │       │   ├── scheduler.ts        # advisory-locked tick, hot/warm/cold request budgeting
-│       │   ├── scoring.ts          # pure calculateLivePoints — three stacking tiers
 │       │   ├── tableScoring.ts      # league table prediction: exact positions + bands
 │       │   ├── scoringTrigger.ts   # scoreFixtures, recalculate*, denormalised totals
 │       │   ├── liveEvents.ts       # SSE registry, fixtures-updated / leaderboard-updated
 │       │   ├── crests.ts           # mirrors team crests into R2
-│       │   ├── sync.test.ts, scheduler.test.ts, scoring.test.ts,
+│       │   ├── sync.test.ts, scheduler.test.ts, scoring.test.ts (covers shared/src/live/scoring.ts),
 │       │   │                       # tableScoring.test.ts, crests.test.ts
 │       ├── middleware/auth.ts      # Lucia v3 — requireAuth / requireAdmin
 │       ├── routes/                 # auth, tournaments (1812), competitions (5448), upload,
@@ -212,7 +211,8 @@ re-export it. They are merged in `db/client.ts` and listed as an array in `drizz
 Shared code in `shared/src/live/`: `types.ts`, `formats.ts` (stage definitions per competition
 format + `resolveStageKey` / `isStageAtOrAfter` / `predictableStages`), `presets.ts` (the
 ready-made connections dropdown), `lock.ts` (the kickoff − 60 min rule, used by both client and
-server), `selection.ts` (which matches of a gameweek count), `schemas.ts` (Zod).
+server), `selection.ts` (which matches of a gameweek count), `scoring.ts` (per-fixture points,
+used by server scoring and the match card's in-play projection), `schemas.ts` (Zod).
 
 `server/src/live/providers/` — the football-data.org v4 adapter behind a provider-neutral
 interface, so nothing above it knows which API supplies the data. `getProvider(id)` is the only
@@ -482,7 +482,7 @@ by SQL migration plus a startup fixup in `index.ts`.
 
 ### Live tournaments
 
-`server/src/live/scoring.ts` (pure) and `scoringTrigger.ts` (persistence). Three **stacking**
+`shared/src/live/scoring.ts` (pure, shared with the client's in-play projection) and `server/src/live/scoringTrigger.ts` (persistence). Three **stacking**
 tiers per fixture, scored on the **end-of-normal-time** score (90 minutes plus stoppage time —
 extra time and penalties never score, in any stage, though they are stored and displayed):
 

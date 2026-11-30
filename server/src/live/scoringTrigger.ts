@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
+  calculateLivePoints,
   getLiveFormat,
   isLiveFixtureSelected,
   tablePredictionStage,
@@ -18,7 +19,6 @@ import {
   liveTablePredictions,
   liveTournaments,
 } from '../db/liveSchema';
-import { calculateLivePoints } from './scoring';
 import { calculateScorerPoints, liveScorerPositions } from './scorerScoring';
 import { calculateTablePoints, isTableStageComplete } from './tableScoring';
 import { notifyLiveCompetitions } from './liveEvents';
@@ -28,7 +28,7 @@ import { recalculateBonusRoundsForCompetition } from './bonusRoundScoring';
 
 // ── Scoring trigger ───────────────────────────────────────────────────────────
 //
-// Applies server/src/live/scoring.ts to stored predictions and keeps the denormalised
+// Applies shared/src/live/scoring.ts to stored predictions and keeps the denormalised
 // totals on live_competition_members in step.
 //
 // Unlike the manual tournament type — where scoring runs inline inside
