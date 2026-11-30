@@ -984,6 +984,13 @@ in-process interval started from `start()` in `server/src/index.ts` is the right
 7. If that sync finished a fixture (`shouldRefreshScorers()`), ask the provider for the scorer
    feed and hand off to `applyScorerRefresh()`. One request, outside the budget, spent only on
    the ticks where a match actually ended — see §17.
+8. **Round end.** `runLiveSync()` snapshots which gameweeks have a *selected* fixture `in_play`
+   or `paused` before and after the sync (`roundCompletion.ts`). A gameweek in the first set but
+   not the second has just finished its last selected match: force a `syncTournamentStructure`
+   and a full `rebuildLiveTournamentAndNotify()`, about four requests outside the budget, once
+   per round. The snapshot is taken even when the sync throws after writing fixtures, because
+   the transition is visible in exactly one sync. The admin "Sync" button goes through the same
+   `runLiveSync()`, so a hand-pressed sync scores and settles rounds too.
 
 **Is it on?** Two switches, because they answer different questions.
 `resolveSyncEnabledFromEnv()` reads `LIVE_SYNC_ENABLED`: `true` and `false` are honoured, and

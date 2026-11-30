@@ -6,6 +6,7 @@ import {
   resolveSyncEnabled,
   resolveSyncEnabledFromEnv,
   shouldRefreshScorers,
+  staleKickoffCutoff,
   type SchedulableTournament,
 } from './scheduler';
 
@@ -60,6 +61,22 @@ describe('classifyTournament', () => {
   // The Champions League before its draw: no fixtures at all, so nothing is imminent.
   it('is cold when no kickoff is known', () => {
     expect(classifyTournament(tournament(), NOW)).toBe('cold');
+  });
+});
+
+describe('staleKickoffCutoff', () => {
+  // A postponed fixture keeping its old date must not stand in for the next kickoff: it
+  // would classify the tournament cold and stop live polling for every match after it.
+  it('sits exactly on the hot window\'s trailing edge', () => {
+    const cutoff = staleKickoffCutoff(NOW);
+    expect(cutoff).toEqual(at(-3 * HOUR));
+    expect(classifyTournament(tournament({ nextKickoffAt: cutoff }), NOW)).toBe('hot');
+  });
+
+  it('leaves out a kickoff old enough to have classified the tournament cold', () => {
+    const stale = at(-3 * HOUR - MINUTE);
+    expect(stale.getTime()).toBeLessThan(staleKickoffCutoff(NOW).getTime());
+    expect(classifyTournament(tournament({ nextKickoffAt: stale }), NOW)).toBe('cold');
   });
 });
 
