@@ -1,23 +1,29 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
-import { advancePickApplies } from '@tournament-predictor/shared';
+import { advancePickApplies, type LiveScoreResult } from '@tournament-predictor/shared';
 import { useT } from '@/lib/useT';
 import { cn } from '@/lib/utils';
 import { UserAvatar } from '@/components/UserAvatar';
 import { useAuthStore } from '@/store/authStore';
-import { liveApi, liveKeys, type LiveFixturePredictionRow } from '@/lib/liveApi';
+import { liveApi, liveKeys } from '@/lib/liveApi';
+import type { ProjectablePrediction } from '@/lib/liveProjection';
 
 // ── What everyone predicted ───────────────────────────────────────────────────
 //
-// The dropdown under a played match: every member of the league, what they predicted and
+// The dropdown under a locked match: every member of the league, what they predicted and
 // what it was worth. Collapsed by default and fetched only once opened — a gameweek is
 // ten of these, and nobody opens all ten.
 //
-// The server refuses the request until the fixture has locked, so this is only ever
-// rendered under a match that has been played. A member who never predicted is listed
-// too: in a small league, who sat one out is part of the picture.
+// The server refuses the request until the fixture has locked, so this is only rendered
+// under a match whose deadline has passed. A member who never predicted is listed too: in
+// a small league, who sat one out is part of the picture.
+//
+// While the match is in play, each unscored row shows what it would be worth if the match
+// ended now — the same projection as the viewer's own row on the card — and the rows are
+// ordered by it. The projection is drawn dashed, so it does not pass for awarded points,
+// and gives way to the real points once the match has been scored.
 //
 // Every scored row opens in turn onto where its points came from, and the scoreline
 // itself carries the same story at a glance — see `tiersHit` and `PointsBreakdown`.
@@ -39,9 +45,24 @@ interface Props {
     firstLeg: { home: number; away: number } | null;
     teamName: (teamId: string | null | undefined) => string | null;
   };
+  /**
+   * While the match is in play: what a prediction would earn if it ended now. Null when
+   * there is nothing to project — before kickoff, or once the match is over.
+   */
+  project?: ((prediction: ProjectablePrediction) => LiveScoreResult | null) | null;
+  /** The normal-time score `project` reads, for the caption above the list. */
+  runningScore?: { home: number; away: number } | null;
 }
 
-type Prediction = NonNullable<LiveFixturePredictionRow['prediction']>;
+/** The fields the tier colouring and the breakdown read — awarded or projected alike. */
+type Scored = Pick<
+  LiveScoreResult,
+  | 'points'
+  | 'exactScorePoints'
+  | 'correctGoalDifferencePoints'
+  | 'correctOutcomePoints'
+  | 'multiplierBonusPoints'
+> & { advancingTeamPoints?: number };
 
 /**
  * Which scoring tiers a prediction hit.
@@ -52,7 +73,7 @@ type Prediction = NonNullable<LiveFixturePredictionRow['prediction']>;
  * That matters for a league whose config awards 0 for a tier: a perfect scoreline should
  * still read as a perfect scoreline, not as a miss, however the points were shared out.
  */
-function tiersHit(prediction: Prediction) {
+function tiersHit(prediction: Scored) {
   const exact = prediction.exactScorePoints > 0;
   const goalDifference = exact || prediction.correctGoalDifferencePoints > 0;
   const outcome = goalDifference || prediction.correctOutcomePoints > 0;
@@ -66,8 +87,9 @@ function tiersHit(prediction: Prediction) {
  * goal difference, and gold digits on the green for a perfect scoreline. The tiers stack,
  * so the box reads as a scale rather than four unrelated states.
  */
-function scoreClass(prediction: Prediction): string {
-  const hit = tiersHit(prediction);
+function scoreClass(scored: Scored | null): string {
+  if (!scored) return 'shrink-0 rounded bg-muted px-2 py-0.5 font-semibold tabular-nums text-muted-foreground';
+  const hit = tiersHit(scored);
   return cn(
     'shrink-0 rounded px-2 py-0.5 font-semibold tabular-nums',
     hit.outcome
@@ -89,11 +111,19 @@ function scoreClass(prediction: Prediction): string {
 function PointsBreakdown({
   prediction,
   multiplier = 1,
+  provisional = false,
 }: {
-  prediction: Prediction;
+  prediction: Scored;
   multiplier?: number;
+  /** A projection on a match still in play, not points awarded. */
+  provisional?: boolean;
 }) {
   const { t } = useT();
+  const note = provisional && (
+    <p className="mb-0.5 italic text-muted-foreground">
+      {t('live.matchPredictions.breakdown.provisional')}
+    </p>
+  );
 
   // The three tiers are sums, so they read as "+3". The multiplier is not a fourth source
   // of points but what was done to the other three, so it names the factor instead — the
@@ -112,14 +142,16 @@ function PointsBreakdown({
 
   if (lines.length === 0) {
     return (
-      <p className="mt-1 rounded bg-muted/50 px-2 py-1.5 text-[11px] text-muted-foreground">
-        {t('live.matchPredictions.breakdown.nothing')}
-      </p>
+      <div className="mt-1 rounded bg-muted/50 px-2 py-1.5 text-[11px] text-muted-foreground">
+        {note}
+        <p>{t('live.matchPredictions.breakdown.nothing')}</p>
+      </div>
     );
   }
 
   return (
     <dl className="mt-1 space-y-0.5 rounded bg-muted/50 px-2 py-1.5 text-[11px]">
+      {note}
       {lines.map(line => (
         <div key={line.key} className="flex items-center justify-between gap-3">
           <dt className="text-muted-foreground">
@@ -148,6 +180,8 @@ export default function LiveMatchPredictions({
   multiplier = 1,
   bonusRound = false,
   secondLeg,
+  project = null,
+  runningScore = null,
 }: Props) {
   const { t } = useT();
   const { user } = useAuthStore();
@@ -167,6 +201,28 @@ export default function LiveMatchPredictions({
     enabled: open,
     retry: false,
   });
+
+  // Each row with what it counts for: the awarded points once scored, otherwise the
+  // projection while the match is in play. Re-ranked on the projection, the way a played
+  // match is ranked on its points — the server, with no points to go on yet, has sent
+  // them alphabetically.
+  const scoredRows = useMemo(() => {
+    const withScore = rows.map(row => {
+      const prediction = row.prediction;
+      const awarded = prediction && prediction.points != null ? (prediction as Scored) : null;
+      const projected = prediction && !awarded && project ? project(prediction) : null;
+      return { row, scored: awarded ?? projected, provisional: !awarded && !!projected };
+    });
+    if (!withScore.some(r => r.provisional)) return withScore;
+    // Array.prototype.sort is stable, so equal projections keep the server's order.
+    return [...withScore].sort((a, b) => {
+      const aHas = a.row.prediction !== null;
+      const bHas = b.row.prediction !== null;
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      return (b.scored?.points ?? 0) - (a.scored?.points ?? 0);
+    });
+  }, [rows, project]);
+  const anyProvisional = scoredRows.some(r => r.provisional);
 
   function toggleRow(userId: string) {
     setExpanded(prev => {
@@ -211,13 +267,22 @@ export default function LiveMatchPredictions({
               {t('live.matchPredictions.nobody')}
             </p>
           ) : (
+            <>
+            {anyProvisional && runningScore && (
+              <p className="pb-1 text-center text-[11px] text-muted-foreground">
+                {t('live.matchPredictions.provisionalCaption', {
+                  home: runningScore.home,
+                  away: runningScore.away,
+                })}
+              </p>
+            )}
             <ul className="divide-y">
-              {rows.map(row => {
+              {scoredRows.map(({ row, scored, provisional }) => {
                 const isMe = row.userId === user?.id;
                 const prediction = row.prediction;
-                // Only a scored prediction has anything to break down: a locked match
-                // still being played has a scoreline but no points yet.
-                const breakdown = prediction && prediction.points != null ? prediction : null;
+                // A prediction with points, awarded or projected, has something to break
+                // down. A locked match not yet kicked off has a scoreline and nothing more.
+                const breakdown = prediction ? scored : null;
                 const isExpanded = expanded.has(row.userId);
 
                 const name = (
@@ -238,7 +303,7 @@ export default function LiveMatchPredictions({
                 // that cannot be opened still lines up with the ones that can.
                 const scoreAndPoints = prediction && (
                   <>
-                    <span className={scoreClass(prediction)}>
+                    <span className={scoreClass(scored)}>
                       {prediction.homeScore}–{prediction.awayScore}
                     </span>
                     {/* Who they sent through on a level total. */}
@@ -251,15 +316,26 @@ export default function LiveMatchPredictions({
                           })}
                         </span>
                       )}
-                    {prediction.points != null && (
+                    {scored && (
                       <span
-                        className={`w-14 shrink-0 rounded px-2 py-0.5 text-right font-semibold tabular-nums ${
-                          prediction.points > 0
-                            ? 'bg-green-500/15 text-green-700 dark:text-green-400'
-                            : 'bg-muted text-muted-foreground'
-                        }`}
+                        className={cn(
+                          'w-14 shrink-0 rounded px-2 py-0.5 text-right font-semibold tabular-nums',
+                          // Not awarded yet: a dashed outline rather than a solid badge.
+                          provisional
+                            ? scored.points > 0
+                              ? 'border border-dashed border-green-500/60 text-green-700 dark:text-green-400'
+                              : 'border border-dashed border-muted-foreground/40 text-muted-foreground'
+                            : scored.points > 0
+                              ? 'bg-green-500/15 text-green-700 dark:text-green-400'
+                              : 'bg-muted text-muted-foreground',
+                        )}
+                        title={
+                          provisional
+                            ? t('live.provisional.label', { points: scored.points })
+                            : undefined
+                        }
                       >
-                        {t('live.pointsShort', { points: prediction.points })}
+                        {t('live.pointsShort', { points: scored.points })}
                       </span>
                     )}
                   </>
@@ -314,12 +390,17 @@ export default function LiveMatchPredictions({
                     </div>
 
                     {breakdown && isExpanded && (
-                      <PointsBreakdown prediction={breakdown} multiplier={multiplier} />
+                      <PointsBreakdown
+                        prediction={breakdown}
+                        multiplier={multiplier}
+                        provisional={provisional}
+                      />
                     )}
                   </li>
                 );
               })}
             </ul>
+            </>
           )}
         </div>
       )}
