@@ -748,6 +748,7 @@ const translations = {
         nobody: 'Nobody predicted this match.',
         noPrediction: 'No prediction',
         unavailable: 'These predictions are not available yet.',
+        provisionalCaption: 'Points if it ends {{home}}–{{away}}',
         breakdown: {
           toggle: 'How {{name}} earned these points',
           exact: 'Perfect scoreline',
@@ -757,6 +758,7 @@ const translations = {
           multiplier: 'Multiplier',
           total: 'Total',
           nothing: 'Nothing right: no points from this prediction.',
+          provisional: 'If it ends like this',
         },
       },
       userPredictions: {
@@ -1982,6 +1984,7 @@ const translations = {
         nobody: 'Ingen tippet denne kampen.',
         noPrediction: 'Ikke tippet',
         unavailable: 'Disse tippene er ikke tilgjengelige ennå.',
+        provisionalCaption: 'Poeng hvis det ender {{home}}–{{away}}',
         breakdown: {
           toggle: 'Slik fikk {{name}} poengene sine',
           exact: 'Eksakt resultat',
@@ -1991,6 +1994,7 @@ const translations = {
           multiplier: 'Multiplikator',
           total: 'Totalt',
           nothing: 'Ingenting riktig: ingen poeng for dette tipset.',
+          provisional: 'Hvis det ender slik',
         },
       },
       userPredictions: {
@@ -3216,6 +3220,7 @@ const translations = {
         nobody: 'Niemand hat dieses Spiel getippt.',
         noPrediction: 'Kein Tipp',
         unavailable: 'Diese Tipps sind noch nicht verfügbar.',
+        provisionalCaption: 'Punkte, wenn es {{home}}–{{away}} endet',
         breakdown: {
           toggle: 'So kam {{name}} zu diesen Punkten',
           exact: 'Exaktes Ergebnis',
@@ -3225,6 +3230,7 @@ const translations = {
           multiplier: 'Multiplikator',
           total: 'Gesamt',
           nothing: 'Nichts richtig: keine Punkte für diesen Tipp.',
+          provisional: 'Wenn es so endet',
         },
       },
       userPredictions: {
@@ -4403,6 +4409,7 @@ const translations = {
         nobody: 'Nobody tippet this kamp.',
         noPrediction: 'No tipping',
         unavailable: 'These tippings are not klar yet.',
+        provisionalCaption: 'Poeng if it ender {{home}}–{{away}}',
         breakdown: {
           toggle: 'How {{name}} got these poeng',
           exact: 'Exact resultat',
@@ -4412,6 +4419,7 @@ const translations = {
           multiplier: 'Multiplikator',
           total: 'Totalt',
           nothing: 'Nothing riktig: no poeng from this tipping. Shit!',
+          provisional: 'If it ender like this',
         },
       },
       userPredictions: {

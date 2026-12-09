@@ -1215,8 +1215,13 @@ Components under `client/src/components/live/`:
   matchday for a table stage, `LiveTieCard`s for a two-legged knockout one. Shared by the
   competition page and the read-only view of another member's predictions.
 - `LiveMatchPredictions.tsx` — the collapsed "what everyone predicted" dropdown under a
-  played match: every member, their score and what it was worth, names linking to their
-  predictions. Fetched only once opened. Each scored row opens in turn onto a per-source
+  match from the moment it locks (kickoff − 60 min; the card re-checks the deadline on its
+  own clock rather than waiting for the next fixtures fetch), and not under a called-off
+  one: every member, their score and what it was worth, names linking to their
+  predictions. Fetched only once opened. While the match is in play every unscored row
+  shows what it would be worth if the match ended now — `client/src/lib/liveProjection.ts`,
+  the same projection as the viewer's own row on the card — drawn as a dashed badge and
+  ranked on it, until the real points replace it. Each scored row opens in turn onto a per-source
   breakdown of its points (perfect scoreline, goal difference, outcome, highlighted match,
   total), and the scoreline itself is coloured by how good the prediction was: grey for a
   miss, green once the outcome is right, a gold underline added for the right goal
@@ -1575,7 +1580,7 @@ Recorded as they happen, so the document stays trustworthy.
 | Decision | Why |
 |---|---|
 | One request per fixture, made only when the dropdown is opened, rather than folding every member's predictions into the fixtures read model | A Premier League season is 380 fixtures × ~20 members. Nobody opens more than a handful, and the fixtures query is invalidated on every SSE push, which would re-fetch the lot |
-| `GET /competitions/:id/fixtures/:fixtureId/predictions` refuses until that fixture has locked, even though the UI only offers it on a finished one | The same rule the per-user routes already follow. The UI's choice of when to show a control is not an access rule, and the endpoint is reachable directly |
+| `GET /competitions/:id/fixtures/:fixtureId/predictions` refuses until that fixture has locked | The same rule the per-user routes already follow. The UI's choice of when to show a control is not an access rule, and the endpoint is reachable directly |
 | Members who never predicted the match are returned, with a null prediction | In a twenty-person league who sat a match out is as much a part of the picture as who got it right. Filtering them out server-side would make "everyone" mean "everyone who played" |
 | `LiveUserPredictionsPage` reuses `LiveFixtureList`, `LiveTablePrediction` and `LiveBonusQuestionsTab` rather than rendering its own read-only variants | They already had the states this page needs — a locked fixture card, a `viewUserId` bonus panel — so a parallel set would have been a second thing to keep in step with scoring changes |
 | It composes the other member's answers over the competition's own view instead of new per-user read models | The three per-user endpoints already decide what a member may see. The teams, bands and scoring the page renders around those answers are the competition's, not the member's |
@@ -1990,7 +1995,7 @@ route.
 | The existing `isTestAccount` flag, not a new one | It already exists, an admin already has a toggle for it on the home page, and it already means "this account is not playing for anything" — the manual type's final-results preview is gated on exactly the same flag |
 | Admins are **not** included, unlike the manual type's `isAdmin \|\| isTestAccount` preview | Requested as the test attribute alone. An admin who wants the bypass can set the flag on their own account, and that leaves an ordinary admin looking at the same league everybody else does |
 | It is a bypass on **reading** only | A test account still cannot predict a locked fixture, and no other member's view changes. Nothing about scoring or the leaderboard moves |
-| The "what everyone predicted" dropdown got the same exemption, though it is only drawn under a **finished** fixture | Both routes enforce one rule and should not drift. The per-user page is the one a tester actually uses |
+| The "what everyone predicted" dropdown got the same exemption, though it is only drawn under a **locked** fixture | Both routes enforce one rule and should not drift. The per-user page is the one a tester actually uses |
 
 ---
 

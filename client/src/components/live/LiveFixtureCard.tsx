@@ -2,15 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   advancePickApplies,
+  fixtureLockAt,
+  isFixtureLocked,
   liveFixtureMultiplier,
-  predictedAdvancer,
-  scoreLivePrediction,
   withLiveScoringDefaults,
 } from '@tournament-predictor/shared';
 import { useT } from '@/lib/useT';
 import LiveCountdown from '@/components/live/LiveCountdown';
 import LiveMatchPredictions from '@/components/live/LiveMatchPredictions';
 import { liveApi, liveKeys, type LiveFixtureView } from '@/lib/liveApi';
+import { projectLivePoints, type ProjectablePrediction } from '@/lib/liveProjection';
 
 // ── One fixture ───────────────────────────────────────────────────────────────
 //
@@ -21,8 +22,10 @@ import { liveApi, liveKeys, type LiveFixtureView } from '@/lib/liveApi';
 // The two scores share one box and one centre line, so what was tipped and what actually
 // happened can be read off each other without hunting for either.
 //
-// Once the match is played it also carries the dropdown of what the whole league
+// Once the match has locked it also carries the dropdown of what the whole league
 // predicted — which needs the competition, so `competitionId` is what switches it on.
+// While the match is in play, every row of it shows what that prediction would be worth
+// if the match ended now, the same projection as the viewer's own row.
 //
 // A match an admin has given a multiplier is rendered gold — border, tint and a ×N badge —
 // and says so in a line at the foot of the card, because a match worth several times the
@@ -69,6 +72,43 @@ function TeamBadge({ crestUrl }: { crestUrl: string | null }) {
 }
 
 const LIVE_STATUSES = new Set(['in_play', 'paused']);
+
+/**
+ * Whether the fixture's deadline has passed, by this device's clock, re-checked at the
+ * moment it does. The server's `isLocked` is only as fresh as the last fixtures fetch, and
+ * nothing refetches them at kickoff − 60 min on a quiet day, so without this the card would
+ * stay open — and the league's predictions hidden — until something else came along.
+ */
+function useLockedNow(fixture: LiveFixtureView): boolean {
+  const lockable = {
+    kickoffAt: fixture.kickoffAt,
+    kickoffConfirmed: fixture.kickoffConfirmed,
+    status: fixture.status,
+  };
+  const [lockedNow, setLockedNow] = useState(() => isFixtureLocked(lockable));
+
+  useEffect(() => {
+    const check = () =>
+      isFixtureLocked({
+        kickoffAt: fixture.kickoffAt,
+        kickoffConfirmed: fixture.kickoffConfirmed,
+        status: fixture.status,
+      });
+    setLockedNow(check());
+    const lockAt = fixtureLockAt(fixture.kickoffAt);
+    if (!lockAt || check()) return;
+    const delay = lockAt.getTime() - Date.now();
+    // setTimeout overflows past ~24.8 days; a fixture that far off re-checks when the
+    // page next refetches it, which is long before then.
+    if (delay > 2_000_000_000) return;
+    // A second's grace, so the server — on its own clock — agrees by the time the
+    // dropdown asks it.
+    const timer = setTimeout(() => setLockedNow(check()), Math.max(0, delay) + 1_000);
+    return () => clearTimeout(timer);
+  }, [fixture.kickoffAt, fixture.kickoffConfirmed, fixture.status]);
+
+  return fixture.isLocked || lockedNow;
+}
 
 // The predicted and the actual score are read against each other, so they share one box —
 // same size, same border, same centring — and differ only in weight: the actual score is
@@ -152,6 +192,7 @@ export default function LiveFixtureCard({
   const isLive = LIVE_STATUSES.has(fixture.status);
   const isFinished = fixture.status === 'finished';
   const isCalledOff = fixture.status === 'cancelled' || fixture.status === 'postponed';
+  const isLocked = useLockedNow(fixture);
 
   // A match the admin left out of its gameweek's selection is not part of the game, so it
   // is shown as a result only — exactly like a fixture below the starting stage.
@@ -160,7 +201,7 @@ export default function LiveFixtureCard({
   // fixture nobody predicts multiplies nothing.
   const multiplier = liveFixtureMultiplier(fixture.multiplier);
   const isMultiplied = inPredictionGame && multiplier > 1;
-  const editable = !readOnly && !fixture.isLocked && inPredictionGame && fixture.homeTeamId !== null;
+  const editable = !readOnly && !isLocked && inPredictionGame && fixture.homeTeamId !== null;
 
   // ── Auto-save ──
   //
@@ -244,60 +285,26 @@ export default function LiveFixtureCard({
 
   // ── Points if it ended now ──
   //
-  // Read off the normal-time score only, the one scoring uses: during extra time the
-  // running score includes goals that will never count. The competition's tier values
-  // come from the page's own competition query, already in the cache, so this costs no
-  // request of its own.
-  const canProject =
-    isLive &&
-    inPredictionGame &&
-    !hidePrediction &&
-    !!competitionId &&
-    !!fixture.prediction &&
-    fixture.prediction.points == null &&
-    fixture.normalTimeHome !== null &&
-    fixture.normalTimeAway !== null;
+  // The competition's tier values come from the page's own competition query, already in
+  // the cache, so this costs no request of its own. Fetched while the match is in play
+  // whether or not the viewer predicted it: the league's dropdown projects every row.
+  const projecting = isLive && inPredictionGame && !!competitionId;
   const { data: competition } = useQuery({
     queryKey: liveKeys.competition(competitionId ?? ''),
     queryFn: () => liveApi.competition(competitionId!),
-    enabled: canProject,
+    enabled: projecting,
   });
-  // On a second leg, the team-through point as the tie stands: the first leg plus the
-  // score so far, extra-time goals included, as actualAdvancer counts them. A level
-  // aggregate sends nobody through yet, so it projects no point either way.
-  const projectedAdvance = () => {
-    if (!isSecondLeg || !fixture.prediction) return null;
-    const carried = fixture.advance?.firstLeg ?? null;
-    let actualTeamId = fixture.advancingTeamOverride ?? null;
-    if (!actualTeamId && carried && fixture.homeTeamId && fixture.awayTeamId) {
-      const totalHome = carried.home + fixture.normalTimeHome! + (fixture.extraTimeHome ?? 0);
-      const totalAway = carried.away + fixture.normalTimeAway! + (fixture.extraTimeAway ?? 0);
-      if (totalHome !== totalAway) {
-        actualTeamId = totalHome > totalAway ? fixture.homeTeamId : fixture.awayTeamId;
-      }
-    }
-    return {
-      predictedTeamId: predictedAdvancer({
-        carried,
-        homeScore: fixture.prediction.homeScore,
-        awayScore: fixture.prediction.awayScore,
-        homeTeamId: fixture.homeTeamId,
-        awayTeamId: fixture.awayTeamId,
-        pickedTeamId: fixture.prediction.advancingTeamId ?? null,
-      }),
-      actualTeamId,
-    };
-  };
-  // The server's own maths (shared/src/live/scoring.ts), against the score as it stands.
+  const scoringConfig = competition ? withLiveScoringDefaults(competition.scoringConfig) : null;
+  // One function for the viewer's row and the dropdown's, so the two cannot disagree.
+  // Null whenever there is nothing to project: no running normal-time score, no config yet.
+  const project =
+    projecting && scoringConfig && fixture.normalTimeHome !== null && fixture.normalTimeAway !== null
+      ? (prediction: ProjectablePrediction) => projectLivePoints(prediction, fixture, scoringConfig)
+      : null;
+  // The viewer's own row: only once there is a prediction that has not been scored yet.
   const provisional =
-    canProject && competition
-      ? scoreLivePrediction(
-          fixture.prediction!,
-          { home: fixture.normalTimeHome!, away: fixture.normalTimeAway! },
-          withLiveScoringDefaults(competition.scoringConfig),
-          fixture.multiplier,
-          projectedAdvance(),
-        )
+    project && !hidePrediction && fixture.prediction && fixture.prediction.points == null
+      ? project(fixture.prediction)
       : null;
   // Which tiers it would pay. A tier the competition pays nothing for earns zero, so it is
   // not named.
@@ -612,15 +619,21 @@ export default function LiveFixtureCard({
         </p>
       )}
 
-      {/* What the rest of the league predicted. Only under a played match that was part
-          of the game: there is nothing to compare on a match nobody predicted. */}
-      {competitionId && isFinished && inPredictionGame && (
+      {/* What the rest of the league predicted. Open to everyone from the moment the match
+          locks — nobody can change their prediction after that, so there is nothing left
+          to copy. Only on a match that is part of the game and has not been called off:
+          there is nothing to compare on a match nobody predicted or nobody will score. */}
+      {competitionId && isLocked && inPredictionGame && !isCalledOff && (
         <LiveMatchPredictions
           competitionId={competitionId}
           fixtureId={fixture.id}
           linkToUsers={linkToUsers}
           multiplier={multiplier}
           bonusRound={bonusRound}
+          project={project}
+          runningScore={
+            project ? { home: fixture.normalTimeHome!, away: fixture.normalTimeAway! } : null
+          }
           secondLeg={
             fixture.advance
               ? { firstLeg: fixture.advance.firstLeg, teamName }
